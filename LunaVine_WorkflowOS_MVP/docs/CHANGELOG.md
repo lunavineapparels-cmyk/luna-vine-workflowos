@@ -1,3 +1,13 @@
+
+## v0.6.0 — Events & Fundraising
+
+- Added generic Events & Fundraising platform with school/class ordering, supplies, field day, team, nonprofit, reunion, corporate and community event types.
+- Added unique private-by-link event storefronts at `events.lunavineapparel.com`.
+- Added class/group structure, teacher/coordinator metadata, event catalog/Shopify variant mapping, coupons, bulk threshold discounts, fundraiser goals/proceeds and late-order links.
+- Added temporary event-scoped admin/report/fulfillment assignments with mandatory expiry.
+- Added Shopify paid/refund/cancel webhook reconciliation with HMAC verification and idempotency.
+- Added net revenue/proceeds/item quantity reporting, CSV export and PII retention purge.
+- Added public-only Events Worker configuration and deployment guide.
 # Changelog
 
 ## 0.2.0 — Marketing Psychology & Consumer Insight

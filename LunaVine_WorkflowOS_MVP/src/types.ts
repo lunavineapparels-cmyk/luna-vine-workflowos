@@ -72,6 +72,9 @@ export interface Env {
   APP_NAME: string;
   ENVIRONMENT: string;
   OWNER_EMAIL: string;
+  SHOPIFY_STOREFRONT_DOMAIN?: string;
+  SHOPIFY_WEBHOOK_SECRET?: string;
+  PUBLIC_EVENTS_ONLY?: string;
 }
 
 export interface GateEvaluationInput {

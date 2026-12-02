@@ -1,3 +1,7 @@
+# Luna Vine WorkflowOS v0.6.1
+
+Events & Fundraising certification hardening release. Application test gate is PASS; live payment gateway remains HOLD until Shopify/PayPal/Venmo/Cash App merchant activation and controlled checkout tests complete. See `docs/V061_RELEASE_CERTIFICATION.md`.
+
 # Luna Vine WorkflowOS MVP
 
 Private cloud-first execution platform for Luna Vine BrandOS V5.0.
@@ -60,3 +64,8 @@ WorkflowOS now separates authentication from authorization: Cloudflare Access au
 ## v0.5 Professional Command Center
 
 This package adds an executive UI refresh plus a read-only Finance Control Center architecture shell. It does not connect banking/accounting systems or authorize autonomous money movement. See `docs/V050_PROFESSIONAL_UI.md`.
+
+## v0.6 Events & Fundraising
+
+WorkflowOS now includes an Events & Fundraising module for school/class ordering, field days, supplies, teams, generic fundraisers and community programs. Internal administration is under `/events`; the public deployment is designed for `events.lunavineapparel.com`. See `docs/V060_EVENTS_FUNDRAISING.md` and `docs/V060_DEPLOYMENT.md`.
+

@@ -7,11 +7,13 @@ import { createOrUpdateUser, assignRole, revokeRole, setUserStatus } from "./ser
 import { dashboard, casesPage, newCasePage, caseDetail, genericTable, marketingPsychologyPage, newPsychographicSegmentPage, newMarketingHypothesisPage, marketingHypothesisDetail, marketingExperimentDetail, financeCenterPage } from "./ui/pages";
 import { accessAdminPage } from "./ui/adminPages";
 import { helpCenterPage, helpArticlePage } from "./ui/helpPages";
+import { createEventOrganization, createEventProgram, setEventStatus, updateEventSchedule, addEventGroup, addEventCatalogItem, assignTemporaryEventAdmin, revokeTemporaryEventAdmin, issueLateOrderToken, requireEventAccess, createPublicOrderIntent, findPublicEventByCode, processShopifyPaidWebhook, processShopifyRefundWebhook, processShopifyCancelledWebhook, csvEventOrders, purgeExpiredEventPii } from "./services/events";
+import { eventControlCenterPage, newEventPage, eventDetailPage, lateOrderLinkPage, publicEventLandingPage, publicEventPage } from "./ui/eventPages";
 export { ProductReleaseWorkflow } from "./workflows/productRelease";
 
 function redirect(location: string): Response { return new Response(null, { status: 303, headers: { Location: location } }); }
 function json(value: unknown, status=200): Response { return Response.json(value,{status}); }
-function html(value:string):Response { return new Response(value,{headers:{"content-type":"text/html; charset=utf-8"}}); }
+function html(value:string):Response { return new Response(value,{headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff","referrer-policy":"strict-origin-when-cross-origin","permissions-policy":"camera=(), microphone=(), geolocation=()","content-security-policy":"default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; form-action 'self' https://lunavineapparel.com; frame-ancestors 'none'; base-uri 'self'"}}); }
 async function formOrJson(request: Request): Promise<Record<string,string>> {
   const type=request.headers.get("content-type")||"";
   if(type.includes("application/json")) return (await request.json()) as Record<string,string>;
@@ -21,9 +23,33 @@ async function formOrJson(request: Request): Promise<Record<string,string>> {
 export default {
   async fetch(request: Request, env: Env, ctx: MinimalExecutionContext): Promise<Response> {
     try {
-      const actor = await requireActor(env, ctx);
       const url = new URL(request.url);
       const p = url.pathname;
+      if(request.method==="POST"&&p==="/api/webhooks/shopify/orders-paid"){const result=await processShopifyPaidWebhook(env,request);return json(result);}
+      if(request.method==="POST"&&p==="/api/webhooks/shopify/refunds-create"){const result=await processShopifyRefundWebhook(env,request);return json(result);}
+      if(request.method==="POST"&&p==="/api/webhooks/shopify/orders-cancelled"){const result=await processShopifyCancelledWebhook(env,request);return json(result);}
+      const eventHost = url.hostname.toLowerCase().startsWith("events.");
+
+      if (eventHost) {
+        if (request.method === "GET" && p === "/") return html(publicEventLandingPage());
+        if (request.method === "GET" && p === "/find") {
+          const code=url.searchParams.get("code")||""; const found=await findPublicEventByCode(env,code);
+          return found?redirect(`/e/${encodeURIComponent(found.slug)}`):new Response("Event code not found",{status:404});
+        }
+        const publicEvent=p.match(/^\/e\/([^/]+)$/);
+        if(request.method==="GET"&&publicEvent) return html(await publicEventPage(env,decodeURIComponent(publicEvent[1]),url.searchParams.get("late")||undefined));
+        const publicOrder=p.match(/^\/e\/([^/]+)\/order$/);
+        if(request.method==="POST"&&publicOrder){
+          const form=await request.formData(); if(String(form.get("privacyAck")||"")!=="yes") return new Response("Privacy acknowledgment required",{status:400}); const quantities:Record<string,number>={};
+          for(const [k,v] of form.entries()) if(k.startsWith("qty_")&&typeof v==="string") quantities[k.slice(4)]=Number(v||0);
+          const created=await createPublicOrderIntent(env,{slug:decodeURIComponent(publicOrder[1]),groupId:String(form.get("groupId")||"")||undefined,recipientLabel:String(form.get("recipientLabel")||"")||undefined,lateToken:String(form.get("lateToken")||"")||undefined,quantities});
+          return redirect(created.checkoutUrl);
+        }
+        return new Response("Not found",{status:404});
+      }
+
+      if (env.PUBLIC_EVENTS_ONLY === "true") return new Response("Not found",{status:404});
+      const actor = await requireActor(env, ctx);
 
       if (request.method === "GET" && p === "/") { requirePermission(actor,"dashboard.read"); return html(await dashboard(env, actor.email)); }
       if (request.method === "GET" && p === "/cases") { requirePermission(actor,"workflow.read"); return html(await casesPage(env, actor.email)); }
@@ -32,6 +58,12 @@ export default {
       if (request.method === "GET" && p === "/designs") { requirePermission(actor,"design.read"); return html(await genericTable(env,actor.email,"Designs","SELECT id,name,collection,status,artwork_version_id,updated_at FROM designs ORDER BY updated_at DESC",["id","name","collection","status","artwork_version_id","updated_at"])); }
       if (request.method === "GET" && p === "/products") { requirePermission(actor,"product.read"); return html(await genericTable(env,actor.email,"Products","SELECT id,name,parent_sku,supplier,status,updated_at FROM products ORDER BY updated_at DESC",["id","name","parent_sku","supplier","status","updated_at"])); }
       if (request.method === "GET" && p === "/finance") { requirePermission(actor,"dashboard.read"); return html(financeCenterPage(actor.email)); }
+      if (request.method === "GET" && p === "/events") { return html(await eventControlCenterPage(env,actor)); }
+      if (request.method === "GET" && p === "/events/new") { if(!(actor.isSuperUser||actor.roles.includes("OWNER_EXECUTIVE"))) throw new Response("Super Admin required",{status:403}); return html(newEventPage(actor.email)); }
+      const eventCsv=p.match(/^\/events\/([^/]+)\/orders\.csv$/);
+      if(request.method==="GET"&&eventCsv){const eventId=decodeURIComponent(eventCsv[1]);await requireEventAccess(env,actor,eventId);const csv=await csvEventOrders(env,eventId);return new Response(csv,{headers:{"content-type":"text/csv; charset=utf-8","content-disposition":`attachment; filename="${eventId}-orders.csv"`}});}
+      const eventDetailMatch=p.match(/^\/events\/([^/]+)$/);
+      if(request.method==="GET"&&eventDetailMatch){const eventId=decodeURIComponent(eventDetailMatch[1]);await requireEventAccess(env,actor,eventId);return html(await eventDetailPage(env,actor,eventId));}
       if (request.method === "GET" && p === "/evidence") { requirePermission(actor,"evidence.read"); return html(await genericTable(env,actor.email,"Evidence Vault","SELECT id,evidence_type,file_name,owner_email,status,created_at FROM evidence ORDER BY created_at DESC",["id","evidence_type","file_name","owner_email","status","created_at"])); }
       if (request.method === "GET" && p === "/audit") { requirePermission(actor,"audit.read"); return html(await genericTable(env,actor.email,"Audit Ledger","SELECT created_at,actor_email,action,object_type,object_id FROM audit_events ORDER BY created_at DESC LIMIT 200",["created_at","actor_email","action","object_type","object_id"])); }
 
@@ -47,6 +79,31 @@ export default {
       const expDetail=p.match(/^\/marketing-psychology\/experiments\/([^/]+)$/);
       if(request.method==="GET"&&expDetail){requirePermission(actor,"marketing.read");return html(await marketingExperimentDetail(env,actor.email,decodeURIComponent(expDetail[1])));}
       if (request.method === "GET" && p.startsWith("/marketing-psychology/")) { requirePermission(actor,"marketing.read"); const id=decodeURIComponent(p.split("/")[2]||""); return html(await marketingHypothesisDetail(env,actor.email,id)); }
+
+      if(request.method==="POST"&&p==="/api/events/privacy/purge"){if(!(actor.isSuperUser||actor.roles.includes("OWNER_EXECUTIVE"))) throw new Response("Super Admin required",{status:403});const result=await purgeExpiredEventPii(env,actor.email);return request.headers.get("accept")?.includes("text/html")?redirect("/events"):json(result);}
+      if (request.method === "POST" && p === "/api/events") {
+        if(!(actor.isSuperUser||actor.roles.includes("OWNER_EXECUTIVE"))) throw new Response("Super Admin required",{status:403});
+        const body=await formOrJson(request); if(!body.organizationName||!body.title) return json({error:"organizationName and title required"},400);
+        const org=await createEventOrganization(env,{name:body.organizationName,organizationType:body.organizationType,contactName:body.contactName,contactEmail:body.contactEmail,actorEmail:actor.email});
+        const proceedsType=body.proceedsType||"NONE"; const rawProceeds=Number(body.proceedsValue||0);
+        const proceedsValue=proceedsType==="PERCENTAGE"?Math.round(rawProceeds*100):Math.round(rawProceeds*100);
+        const created=await createEventProgram(env,{organizationId:org.id,title:body.title,eventType:body.eventType,subtitle:body.subtitle,description:body.description,eventDate:body.eventDate,orderOpenAt:body.orderOpenAt,orderCloseAt:body.orderCloseAt,fulfillmentDate:body.fulfillmentDate,pickupInstructions:body.pickupInstructions,fundraiserGoalCents:Math.round(Number(body.fundraiserGoal||0)*100),beneficiaryName:body.beneficiaryName,proceedsType,proceedsValue,eventDiscountCode:body.eventDiscountCode,bulkDiscountCode:body.bulkDiscountCode,bulkThresholdQty:Number(body.bulkThresholdQty||0),postEventDiscountCode:body.postEventDiscountCode,postEventCouponExpiresAt:body.postEventCouponExpiresAt,piiRetentionDays:Number(body.piiRetentionDays||180),actorEmail:actor.email});
+        return redirect(`/events/${created.id}`);
+      }
+      const eventStatus=p.match(/^\/api\/events\/([^/]+)\/status$/);
+      if(request.method==="POST"&&eventStatus){if(!(actor.isSuperUser||actor.roles.includes("OWNER_EXECUTIVE"))) throw new Response("Super Admin required",{status:403});const body=await formOrJson(request);if(!body.reason) return json({error:"reason required"},400);await setEventStatus(env,{eventId:decodeURIComponent(eventStatus[1]),status:body.status||"DRAFT",reason:body.reason,actorEmail:actor.email});return redirect(`/events/${decodeURIComponent(eventStatus[1])}`);}
+      const eventSchedule=p.match(/^\/api\/events\/([^/]+)\/schedule$/);
+      if(request.method==="POST"&&eventSchedule){const eventId=decodeURIComponent(eventSchedule[1]);await requireEventAccess(env,actor,eventId,["EVENT_ADMIN"]);const body=await formOrJson(request);await updateEventSchedule(env,{eventId,orderOpenAt:body.orderOpenAt,orderCloseAt:body.orderCloseAt,eventDate:body.eventDate,fulfillmentDate:body.fulfillmentDate,pickupInstructions:body.pickupInstructions,actorEmail:actor.email});return redirect(`/events/${eventId}`);}
+      const eventGroups=p.match(/^\/api\/events\/([^/]+)\/groups$/);
+      if(request.method==="POST"&&eventGroups){const eventId=decodeURIComponent(eventGroups[1]);await requireEventAccess(env,actor,eventId,["EVENT_ADMIN"]);const body=await formOrJson(request);if(!body.name) return json({error:"name required"},400);await addEventGroup(env,{eventId,name:body.name,groupType:body.groupType,coordinatorName:body.coordinatorName,coordinatorEmail:body.coordinatorEmail,actorEmail:actor.email});return redirect(`/events/${eventId}`);}
+      const eventItems=p.match(/^\/api\/events\/([^/]+)\/items$/);
+      if(request.method==="POST"&&eventItems){const eventId=decodeURIComponent(eventItems[1]);await requireEventAccess(env,actor,eventId,["EVENT_ADMIN"]);const body=await formOrJson(request);if(!body.title||!body.shopifyVariantId) return json({error:"title and shopifyVariantId required"},400);await addEventCatalogItem(env,{eventId,title:body.title,variantLabel:body.variantLabel,shopifyVariantId:body.shopifyVariantId,itemType:body.itemType,description:body.description,imageUrl:body.imageUrl,unitPriceCents:Math.round(Number(body.unitPrice||0)*100),contributionCents:Math.round(Number(body.contribution||0)*100),maxQty:Number(body.maxQty||20),bulkMinQty:Number(body.bulkMinQty||0),bulkDisplayPriceCents:body.bulkPrice?Math.round(Number(body.bulkPrice)*100):undefined,actorEmail:actor.email});return redirect(`/events/${eventId}`);}
+      const eventAdmins=p.match(/^\/api\/events\/([^/]+)\/admins$/);
+      if(request.method==="POST"&&eventAdmins){if(!(actor.isSuperUser||actor.roles.includes("OWNER_EXECUTIVE"))) throw new Response("Super Admin required",{status:403});const eventId=decodeURIComponent(eventAdmins[1]);const body=await formOrJson(request);if(!body.email||!body.validTo||!body.reason) return json({error:"email, validTo and reason required"},400);await assignTemporaryEventAdmin(env,{eventId,email:body.email,displayName:body.displayName,roleCode:(body.roleCode||"EVENT_ADMIN") as any,validTo:body.validTo,reason:body.reason,actorEmail:actor.email});return redirect(`/events/${eventId}`);}
+      const eventAdminRevoke=p.match(/^\/api\/events\/([^/]+)\/admins\/([^/]+)\/revoke$/);
+      if(request.method==="POST"&&eventAdminRevoke){if(!(actor.isSuperUser||actor.roles.includes("OWNER_EXECUTIVE"))) throw new Response("Super Admin required",{status:403});const body=await formOrJson(request);if(!body.reason) return json({error:"reason required"},400);const eventId=decodeURIComponent(eventAdminRevoke[1]);await revokeTemporaryEventAdmin(env,{eventId,assignmentId:decodeURIComponent(eventAdminRevoke[2]),reason:body.reason,actorEmail:actor.email});return redirect(`/events/${eventId}`);}
+      const lateOrder=p.match(/^\/api\/events\/([^/]+)\/late-order-token$/);
+      if(request.method==="POST"&&lateOrder){const eventId=decodeURIComponent(lateOrder[1]);await requireEventAccess(env,actor,eventId,["EVENT_ADMIN"]);const body=await formOrJson(request);const created=await issueLateOrderToken(env,{eventId,expiresAt:body.expiresAt,maxUses:Number(body.maxUses||1),actorEmail:actor.email});const event=await env.DB.prepare(`SELECT title,slug FROM event_programs WHERE id=?`).bind(eventId).first<any>();const link=`https://events.lunavineapparel.com/e/${encodeURIComponent(event.slug)}?late=${encodeURIComponent(created.token)}`;return html(lateOrderLinkPage(actor.email,event.title,link));}
 
       if (request.method === "POST" && p === "/api/admin/users") {
         requirePermission(actor,"admin.users.manage"); const body=await formOrJson(request); if(!body.email) return json({error:"email required"},400);
